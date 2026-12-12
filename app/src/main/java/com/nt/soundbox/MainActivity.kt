@@ -6,12 +6,14 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.graphics.Color
+import android.graphics.Typeface
 import android.net.Uri
 import android.os.Bundle
 import android.os.PowerManager
 import android.provider.Settings
 import android.speech.tts.TextToSpeech
 import android.view.Gravity
+import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.RadioGroup
 import android.widget.TextView
@@ -36,7 +38,13 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
     private lateinit var tvStatus: TextView
     private lateinit var switchActive: SwitchMaterial
     private lateinit var tvTodayTotal: TextView
+    private lateinit var btnSyncNow: MaterialButton
     private lateinit var btnResetTotal: MaterialButton
+    private lateinit var llDeviceTotalsContainer: LinearLayout
+    private lateinit var etShopCode: EditText
+    private lateinit var etDeviceName: EditText
+    private lateinit var btnSaveSync: MaterialButton
+    private lateinit var tvSyncStatus: TextView
     private lateinit var btnNotifPerm: MaterialButton
     private lateinit var btnBatteryPerm: MaterialButton
     private lateinit var rgLanguage: RadioGroup
@@ -61,7 +69,13 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         tvStatus = findViewById(R.id.tvStatus)
         switchActive = findViewById(R.id.switchActive)
         tvTodayTotal = findViewById(R.id.tvTodayTotal)
+        btnSyncNow = findViewById(R.id.btnSyncNow)
         btnResetTotal = findViewById(R.id.btnResetTotal)
+        llDeviceTotalsContainer = findViewById(R.id.llDeviceTotalsContainer)
+        etShopCode = findViewById(R.id.etShopCode)
+        etDeviceName = findViewById(R.id.etDeviceName)
+        btnSaveSync = findViewById(R.id.btnSaveSync)
+        tvSyncStatus = findViewById(R.id.tvSyncStatus)
         btnNotifPerm = findViewById(R.id.btnNotifPerm)
         btnBatteryPerm = findViewById(R.id.btnBatteryPerm)
         rgLanguage = findViewById(R.id.rgLanguage)
@@ -71,9 +85,7 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         tvVersion = findViewById(R.id.tvVersion)
 
         tts = TextToSpeech(this, this)
-
-        val pInfo = packageManager.getPackageInfo(packageName, 0)
-        tvVersion.text = "NT Soundbox v${pInfo.versionName}"
+        tvVersion.text = "NT Soundbox v2.0 (Shop Sync)"
 
         val enabled = PaymentStorage.isEnabled(this)
         switchActive.isChecked = enabled
@@ -83,13 +95,45 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
             updateStatusLabel(isChecked)
         }
 
+        etShopCode.setText(PaymentStorage.getShopCode(this))
+        etDeviceName.setText(PaymentStorage.getDeviceName(this))
+        updateSyncStatusLabel()
+
+        btnSaveSync.setOnClickListener {
+            val code = etShopCode.text.toString().trim()
+            val name = etDeviceName.text.toString().trim().ifEmpty { "My QR" }
+            PaymentStorage.setShopCode(this, code)
+            PaymentStorage.setDeviceName(this, name)
+            etShopCode.setText(PaymentStorage.getShopCode(this))
+            etDeviceName.setText(PaymentStorage.getDeviceName(this))
+            updateSyncStatusLabel()
+            Toast.makeText(this, "Shop Sync Settings Saved!", Toast.LENGTH_SHORT).show()
+            manualSyncNow()
+        }
+
+        btnSyncNow.setOnClickListener {
+            manualSyncNow()
+        }
+
         btnResetTotal.setOnClickListener {
+            val shopCode = PaymentStorage.getShopCode(this)
+            val msg = if (shopCode.isNotBlank()) {
+                "Isse aaj ka total aur sabhi phones ka cloud hisab (Shop: $shopCode) zero ho jayega."
+            } else {
+                "Aaj ka total aur recent payments list clear ho jayegi."
+            }
             AlertDialog.Builder(this)
                 .setTitle("Reset Today's Data?")
-                .setMessage("Aaj ka total aur recent payments list clear ho jayegi.")
+                .setMessage(msg)
                 .setPositiveButton("Reset") { _, _ ->
                     PaymentStorage.resetTodayTotal(this)
                     refreshDashboard()
+                    if (shopCode.isNotBlank()) {
+                        val dateKey = PaymentStorage.getTodayDateKey()
+                        Thread {
+                            CloudSync.deleteTodayPayments(shopCode, dateKey)
+                        }.start()
+                    }
                 }
                 .setNegativeButton("Cancel", null)
                 .show()
@@ -139,6 +183,9 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         )
         refreshPermissionsUI()
         refreshDashboard()
+        if (PaymentStorage.getShopCode(this).isNotBlank()) {
+            manualSyncNow(silent = true)
+        }
     }
 
     override fun onPause() {
@@ -157,6 +204,43 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
             tvStatus.text = "● Soundbox Paused"
             tvStatus.setTextColor(Color.parseColor("#C62828"))
         }
+    }
+
+    private fun updateSyncStatusLabel() {
+        val code = PaymentStorage.getShopCode(this)
+        val name = PaymentStorage.getDeviceName(this)
+        if (code.isNotBlank()) {
+            tvSyncStatus.text = "✓ Connected: Shop [$code] • QR: $name"
+            tvSyncStatus.setTextColor(Color.parseColor("#00695C"))
+        } else {
+            tvSyncStatus.text = "Status: Single Phone Mode (Shop Code daalein)"
+            tvSyncStatus.setTextColor(Color.parseColor("#757575"))
+        }
+    }
+
+    private fun manualSyncNow(silent: Boolean = false) {
+        val shopCode = PaymentStorage.getShopCode(this)
+        if (shopCode.isBlank()) {
+            if (!silent) {
+                Toast.makeText(this, "Pehle Shop Code daal kar Save karein.", Toast.LENGTH_SHORT).show()
+            }
+            return
+        }
+        val dateKey = PaymentStorage.getTodayDateKey()
+        Thread {
+            val remote = CloudSync.fetchTodayPayments(shopCode, dateKey)
+            runOnUiThread {
+                if (remote != null) {
+                    PaymentStorage.mergeSyncedPayments(this, remote)
+                    refreshDashboard()
+                    if (!silent) {
+                        Toast.makeText(this, "Synced! (${remote.size} payments)", Toast.LENGTH_SHORT).show()
+                    }
+                } else if (!silent) {
+                    Toast.makeText(this, "Sync failed. Internet check karein.", Toast.LENGTH_SHORT).show()
+                }
+            }
+        }.start()
     }
 
     private fun refreshPermissionsUI() {
@@ -188,7 +272,7 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
                 data = Uri.parse("package:$packageName")
             }
             startActivity(intent)
-        } catch (e: Exception) {
+        } catch (_: Exception) {
             startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
         }
     }
@@ -197,9 +281,46 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         val total = PaymentStorage.getTodayTotal(this)
         tvTodayTotal.text = "₹ ${PaymentStorage.formatAmount(total)}"
 
+        // 1. QR / Member Wise Totals
+        llDeviceTotalsContainer.removeAllViews()
+        val deviceTotals = PaymentStorage.getPerDeviceTotals(this)
+        if (deviceTotals.isEmpty()) {
+            val emptyTv = TextView(this).apply {
+                text = "Aaj kisi bhi QR par payment nahi aaya hai."
+                setTextColor(Color.parseColor("#757575"))
+                textSize = 13f
+                setPadding(0, 6, 0, 6)
+            }
+            llDeviceTotalsContainer.addView(emptyTv)
+        } else {
+            for ((devName, devTotal) in deviceTotals) {
+                val row = LinearLayout(this).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                    setPadding(0, 10, 0, 10)
+                }
+                val nameTv = TextView(this).apply {
+                    text = "• $devName"
+                    setTextColor(Color.parseColor("#212121"))
+                    textSize = 15f
+                    setTypeface(null, Typeface.BOLD)
+                    layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+                }
+                val amtTv = TextView(this).apply {
+                    text = "₹ ${PaymentStorage.formatAmount(devTotal)}"
+                    setTextColor(Color.parseColor("#1A237E"))
+                    textSize = 15f
+                    setTypeface(null, Typeface.BOLD)
+                }
+                row.addView(nameTv)
+                row.addView(amtTv)
+                llDeviceTotalsContainer.addView(row)
+            }
+        }
+
+        // 2. Recent Payments List (with QR Name)
         llPaymentsContainer.removeAllViews()
         val list = PaymentStorage.getRecentPayments(this)
-
         if (list.isEmpty()) {
             val emptyTv = TextView(this).apply {
                 text = "Abhi tak koi payment nahi aaya hai."
@@ -215,7 +336,7 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
             val row = LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
-                setPadding(0, 14, 0, 14)
+                setPadding(0, 12, 0, 12)
             }
 
             val leftCol = LinearLayout(this).apply {
@@ -223,11 +344,11 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
                 layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
             }
 
-            val appTv = TextView(this).apply {
-                text = item.appName
+            val titleTv = TextView(this).apply {
+                text = "${item.deviceName} (${item.appName})"
                 setTextColor(Color.parseColor("#212121"))
-                textSize = 15f
-                setTypeface(null, android.graphics.Typeface.BOLD)
+                textSize = 14f
+                setTypeface(null, Typeface.BOLD)
             }
 
             val timeTv = TextView(this).apply {
@@ -236,14 +357,14 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
                 textSize = 12f
             }
 
-            leftCol.addView(appTv)
+            leftCol.addView(titleTv)
             leftCol.addView(timeTv)
 
             val amountTv = TextView(this).apply {
                 text = "+ ₹${PaymentStorage.formatAmount(item.amount)}"
                 setTextColor(Color.parseColor("#2E7D32"))
                 textSize = 16f
-                setTypeface(null, android.graphics.Typeface.BOLD)
+                setTypeface(null, Typeface.BOLD)
             }
 
             row.addView(leftCol)
@@ -263,11 +384,12 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
             Toast.makeText(this, "Voice engine ready ho raha hai...", Toast.LENGTH_SHORT).show()
             return
         }
+        val devName = PaymentStorage.getDeviceName(this)
         val lang = PaymentStorage.getLanguage(this)
         val (locale, msg) = when (lang) {
-            "en" -> Pair(Locale("en", "IN"), "Received 500 rupees")
-            "gu" -> Pair(Locale("gu", "IN"), "500 રૂપિયા પ્રાપ્ત થયા")
-            else -> Pair(Locale("hi", "IN"), "500 रुपये प्राप्त हुए")
+            "en" -> Pair(Locale("en", "IN"), "Received 500 rupees on $devName")
+            "gu" -> Pair(Locale("gu", "IN"), "$devName પર 500 રૂપિયા પ્રાપ્ત થયા")
+            else -> Pair(Locale("hi", "IN"), "$devName पर 500 रुपये प्राप्त हुए")
         }
         tts?.language = locale
         tts?.setSpeechRate(0.95f)
@@ -284,7 +406,7 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
                     val body = conn.inputStream.bufferedReader().use { it.readText() }
                     val json = JSONObject(body)
                     val latestCode = json.optLong("versionCode", 1L)
-                    val latestName = json.optString("versionName", "1.0")
+                    val latestName = json.optString("versionName", "2.0")
                     val apkUrl = json.optString("apkUrl", "")
                     val notes = json.optString("notes", "Naya update available hai.")
 
