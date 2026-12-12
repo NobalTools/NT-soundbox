@@ -6,29 +6,46 @@ import org.json.JSONObject
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.UUID
 
-data class PaymentRecord(
+data class PaymentItem(
+    val id: String,
     val amount: Double,
     val appName: String,
-    val time: String
+    val deviceName: String,
+    val time: String,
+    val timestamp: Long
 )
 
 object PaymentStorage {
+
     private const val PREF_NAME = "nt_soundbox_prefs"
-    private const val KEY_ENABLED = "is_enabled"
-    private const val KEY_LANG = "voice_lang"
-    private const val KEY_DATE = "today_date"
-    private const val KEY_TOTAL = "today_total"
-    private const val KEY_HISTORY = "payment_history"
+    private const val KEY_ENABLED = "enabled"
+    private const val KEY_LANGUAGE = "language"
+    private const val KEY_SHOP_CODE = "shop_code"
+    private const val KEY_DEVICE_NAME = "device_name"
+    private const val KEY_DEVICE_ID = "device_id"
+    private const val KEY_LAST_DATE = "last_date"
+    private const val KEY_PAYMENTS = "payments_json"
+    private const val KEY_ANNOUNCED = "announced_ids"
 
     private fun prefs(context: Context) =
         context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
 
-    private fun currentDate(): String =
-        SimpleDateFormat("yyyy-MM-dd", Locale.getDefault()).format(Date())
+    fun getTodayDateKey(): String =
+        SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
 
-    private fun currentTime(): String =
-        SimpleDateFormat("hh:mm a", Locale.getDefault()).format(Date())
+    private fun checkNewDay(context: Context) {
+        val p = prefs(context)
+        val today = getTodayDateKey()
+        if (p.getString(KEY_LAST_DATE, "") != today) {
+            p.edit()
+                .putString(KEY_LAST_DATE, today)
+                .putString(KEY_PAYMENTS, "[]")
+                .putStringSet(KEY_ANNOUNCED, emptySet())
+                .apply()
+        }
+    }
 
     fun isEnabled(context: Context): Boolean =
         prefs(context).getBoolean(KEY_ENABLED, true)
@@ -38,82 +55,147 @@ object PaymentStorage {
     }
 
     fun getLanguage(context: Context): String =
-        prefs(context).getString(KEY_LANG, "hi") ?: "hi"
+        prefs(context).getString(KEY_LANGUAGE, "hi") ?: "hi"
 
     fun setLanguage(context: Context, lang: String) {
-        prefs(context).edit().putString(KEY_LANG, lang).apply()
+        prefs(context).edit().putString(KEY_LANGUAGE, lang).apply()
     }
 
-    fun getTodayTotal(context: Context): Double {
+    fun getShopCode(context: Context): String =
+        prefs(context).getString(KEY_SHOP_CODE, "") ?: ""
+
+    fun setShopCode(context: Context, code: String) {
+        val clean = code.trim().uppercase(Locale.US).replace(Regex("[^A-Z0-9_]"), "")
+        prefs(context).edit().putString(KEY_SHOP_CODE, clean).apply()
+    }
+
+    fun getDeviceName(context: Context): String =
+        prefs(context).getString(KEY_DEVICE_NAME, "My QR") ?: "My QR"
+
+    fun setDeviceName(context: Context, name: String) {
+        val clean = name.trim().ifEmpty { "My QR" }
+        prefs(context).edit().putString(KEY_DEVICE_NAME, clean).apply()
+    }
+
+    fun getDeviceId(context: Context): String {
         val p = prefs(context)
-        val savedDate = p.getString(KEY_DATE, "")
-        if (savedDate != currentDate()) {
-            p.edit().putString(KEY_DATE, currentDate()).putFloat(KEY_TOTAL, 0f).apply()
-            return 0.0
+        var id = p.getString(KEY_DEVICE_ID, null)
+        if (id.isNullOrBlank()) {
+            id = UUID.randomUUID().toString().take(6)
+            p.edit().putString(KEY_DEVICE_ID, id).apply()
         }
-        return p.getFloat(KEY_TOTAL, 0f).toDouble()
+        return id
     }
 
-    fun resetTodayTotal(context: Context) {
-        prefs(context).edit()
-            .putString(KEY_DATE, currentDate())
-            .putFloat(KEY_TOTAL, 0f)
-            .putString(KEY_HISTORY, "[]")
-            .apply()
+    @Synchronized
+    fun addLocalPayment(context: Context, item: PaymentItem) {
+        checkNewDay(context)
+        val current = getRecentPayments(context).toMutableList()
+        if (current.none { it.id == item.id }) {
+            current.add(0, item)
+            savePayments(context, current)
+        }
     }
 
-    fun addPayment(context: Context, amount: Double, appName: String) {
-        val newTotal = getTodayTotal(context) + amount
-        val historyArray = try {
-            JSONArray(prefs(context).getString(KEY_HISTORY, "[]"))
-        } catch (e: Exception) {
-            JSONArray()
+    @Synchronized
+    fun mergeSyncedPayments(context: Context, remoteList: List<PaymentItem>) {
+        checkNewDay(context)
+        val map = LinkedHashMap<String, PaymentItem>()
+        for (item in getRecentPayments(context)) {
+            map[item.id] = item
         }
-
-        val item = JSONObject().apply {
-            put("amount", amount)
-            put("app", appName)
-            put("time", currentTime())
+        for (item in remoteList) {
+            map[item.id] = item
         }
-
-        val updatedArray = JSONArray()
-        updatedArray.put(item)
-        for (i in 0 until minOf(historyArray.length(), 29)) {
-            updatedArray.put(historyArray.getJSONObject(i))
-        }
-
-        prefs(context).edit()
-            .putString(KEY_DATE, currentDate())
-            .putFloat(KEY_TOTAL, newTotal.toFloat())
-            .putString(KEY_HISTORY, updatedArray.toString())
-            .apply()
+        val merged = map.values.sortedByDescending { it.timestamp }
+        savePayments(context, merged)
     }
 
-    fun getRecentPayments(context: Context): List<PaymentRecord> {
-        val list = mutableListOf<PaymentRecord>()
-        val raw = prefs(context).getString(KEY_HISTORY, "[]") ?: "[]"
+    private fun savePayments(context: Context, list: List<PaymentItem>) {
+        val arr = JSONArray()
+        for (item in list.take(200)) {
+            arr.put(JSONObject().apply {
+                put("id", item.id)
+                put("amount", item.amount)
+                put("appName", item.appName)
+                put("deviceName", item.deviceName)
+                put("time", item.time)
+                put("timestamp", item.timestamp)
+            })
+        }
+        prefs(context).edit().putString(KEY_PAYMENTS, arr.toString()).apply()
+    }
+
+    @Synchronized
+    fun getRecentPayments(context: Context): List<PaymentItem> {
+        checkNewDay(context)
+        val raw = prefs(context).getString(KEY_PAYMENTS, "[]") ?: "[]"
+        val list = mutableListOf<PaymentItem>()
         try {
             val arr = JSONArray(raw)
             for (i in 0 until arr.length()) {
                 val obj = arr.getJSONObject(i)
                 list.add(
-                    PaymentRecord(
+                    PaymentItem(
+                        id = obj.optString("id", "$i"),
                         amount = obj.optDouble("amount", 0.0),
-                        appName = obj.optString("app", "UPI"),
-                        time = obj.optString("time", "")
+                        appName = obj.optString("appName", "UPI"),
+                        deviceName = obj.optString("deviceName", "My QR"),
+                        time = obj.optString("time", ""),
+                        timestamp = obj.optLong("timestamp", 0L)
                     )
                 )
             }
         } catch (_: Exception) {
         }
-        return list
+        return list.sortedByDescending { it.timestamp }
+    }
+
+    fun getTodayTotal(context: Context): Double =
+        getRecentPayments(context).sumOf { it.amount }
+
+    fun getPerDeviceTotals(context: Context): List<Pair<String, Double>> {
+        val grouped = mutableMapOf<String, Double>()
+        for (item in getRecentPayments(context)) {
+            val name = item.deviceName.ifBlank { "My QR" }
+            grouped[name] = (grouped[name] ?: 0.0) + item.amount
+        }
+        return grouped.entries
+            .sortedByDescending { it.value }
+            .map { Pair(it.key, it.value) }
+    }
+
+    @Synchronized
+    fun isAnnounced(context: Context, id: String): Boolean {
+        checkNewDay(context)
+        val set = prefs(context).getStringSet(KEY_ANNOUNCED, emptySet()) ?: emptySet()
+        return set.contains(id)
+    }
+
+    @Synchronized
+    fun markAnnounced(context: Context, id: String) {
+        checkNewDay(context)
+        val p = prefs(context)
+        val set = (p.getStringSet(KEY_ANNOUNCED, emptySet()) ?: emptySet()).toMutableSet()
+        set.add(id)
+        p.edit().putStringSet(KEY_ANNOUNCED, set).apply()
+    }
+
+    @Synchronized
+    fun resetTodayTotal(context: Context) {
+        prefs(context).edit()
+            .putString(KEY_LAST_DATE, getTodayDateKey())
+            .putString(KEY_PAYMENTS, "[]")
+            .putStringSet(KEY_ANNOUNCED, emptySet())
+            .apply()
     }
 
     fun formatAmount(amount: Double): String {
         return if (amount % 1.0 == 0.0) {
-            amount.toLong().toString()
+            String.format(Locale.US, "%,.0f", amount)
         } else {
-            String.format(Locale.US, "%.2f", amount)
+            String.format(Locale.US, "%,.2f", amount)
         }
     }
 }
+
