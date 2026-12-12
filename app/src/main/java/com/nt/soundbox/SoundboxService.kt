@@ -2,10 +2,11 @@ package com.nt.soundbox
 
 import android.app.Notification
 import android.content.Intent
-import android.media.AudioAttributes
 import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
 import android.speech.tts.TextToSpeech
+import java.text.SimpleDateFormat
+import java.util.Date
 import java.util.Locale
 
 class SoundboxService : NotificationListenerService(), TextToSpeech.OnInitListener {
@@ -16,115 +17,175 @@ class SoundboxService : NotificationListenerService(), TextToSpeech.OnInitListen
 
     private var tts: TextToSpeech? = null
     private var isTtsReady = false
-    private var lastPaymentKey = ""
-    private var lastPaymentTime = 0L
+    private var lastLocalAmount = -1.0
+    private var lastLocalTime = 0L
 
-    private val ignoreKeywords = listOf(
-        "sent to", "paid to", "debited", "withdrawn", "requested",
-        "request from", "collect", "otp", "failed", "declined",
-        "cashback", "scratch card", "offer", "win up to", "recharge"
+    @Volatile
+    private var isSyncRunning = false
+    private var syncThread: Thread? = null
+
+    private val allowedPackages = mapOf(
+        "com.google.android.apps.nbu.paisa.user" to "Google Pay",
+        "com.google.android.apps.nbu.paisa.merchant" to "GPay Business",
+        "com.phonepe.app" to "PhonePe",
+        "com.phonepe.app.business" to "PhonePe Business",
+        "net.one97.paytm" to "Paytm",
+        "com.paytm.business" to "Paytm Business",
+        "com.bharatpe.app" to "BharatPe",
+        "in.org.npci.upiapp" to "BHIM UPI",
+        "in.amazon.mShop.android.shopping" to "Amazon Pay",
+        "com.dreamplug.androidapp" to "CRED",
+        "com.whatsapp" to "WhatsApp Pay",
+        "com.samsung.android.messaging" to "Bank SMS",
+        "com.google.android.apps.messaging" to "Bank SMS"
     )
-
-    private val creditKeywords = listOf(
-        "received", "credited", "paid you", "sent you",
-        "deposited", "prapt", "payment of"
-    )
-
-    private val amountRegex =
-        Regex("(?:rs\\.?|inr|₹)\\s*([0-9,]+(?:\\.[0-9]{1,2})?)", RegexOption.IGNORE_CASE)
 
     override fun onCreate() {
         super.onCreate()
         tts = TextToSpeech(this, this)
+        startCloudSyncLoop()
     }
 
     override fun onInit(status: Int) {
         if (status == TextToSpeech.SUCCESS) {
             isTtsReady = true
-            tts?.setAudioAttributes(
-                AudioAttributes.Builder()
-                    .setUsage(AudioAttributes.USAGE_MEDIA)
-                    .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
-                    .build()
-            )
         }
     }
 
     override fun onNotificationPosted(sbn: StatusBarNotification?) {
         if (sbn == null) return
-        if (!PaymentStorage.isEnabled(this)) return
-        if (sbn.packageName == packageName) return
+        val pkg = sbn.packageName ?: return
+        val appName = allowedPackages[pkg] ?: return
 
-        val extras = sbn.notification.extras ?: return
+        val extras = sbn.notification?.extras ?: return
         val title = extras.getCharSequence(Notification.EXTRA_TITLE)?.toString() ?: ""
         val text = extras.getCharSequence(Notification.EXTRA_TEXT)?.toString() ?: ""
         val bigText = extras.getCharSequence(Notification.EXTRA_BIG_TEXT)?.toString() ?: ""
+        val fullText = "$title $text $bigText".trim()
+        if (fullText.isBlank()) return
 
-        val combined = "$title $text $bigText".trim()
-        if (combined.isEmpty()) return
+        val lower = fullText.lowercase(Locale.US)
 
-        val lower = combined.lowercase(Locale.getDefault())
+        val ignoreWords = listOf(
+            "paid to", "sent to", "debited", "withdrawn", "request", "requested",
+            "otp", "failed", "declined", "expired", "autopay", "mandate", "cashback"
+        )
+        if (ignoreWords.any { lower.contains(it) }) return
 
-        // Ignore debit, request, OTP, and promo notifications
-        if (ignoreKeywords.any { lower.contains(it) }) return
+        val creditWords = listOf(
+            "received", "credited", "paid you", "sent you", "deposited", "prapt"
+        )
+        if (creditWords.none { lower.contains(it) }) return
 
-        // Must indicate incoming payment
-        if (creditKeywords.none { lower.contains(it) }) return
-
-        val match = amountRegex.find(combined) ?: return
-        val rawAmount = match.groupValues[1].replace(",", "")
-        val amount = rawAmount.toDoubleOrNull() ?: return
+        val amount = extractAmount(fullText) ?: return
         if (amount <= 0.0) return
 
-        // Prevent duplicate announcement for same notification within 8 seconds
         val now = System.currentTimeMillis()
-        val key = "${sbn.packageName}_$rawAmount"
-        if (key == lastPaymentKey && (now - lastPaymentTime) < 8000L) return
-        lastPaymentKey = key
-        lastPaymentTime = now
+        if (amount == lastLocalAmount && (now - lastLocalTime) < 10_000L) return
+        lastLocalAmount = amount
+        lastLocalTime = now
 
-        val appName = resolveAppName(sbn.packageName)
-        PaymentStorage.addPayment(this, amount, appName)
-        speakPayment(amount)
+        val deviceName = PaymentStorage.getDeviceName(this)
+        val deviceId = PaymentStorage.getDeviceId(this)
+        val timeStr = SimpleDateFormat("hh:mm a", Locale.US).format(Date(now))
+        val item = PaymentItem(
+            id = "${now}_$deviceId",
+            amount = amount,
+            appName = appName,
+            deviceName = deviceName,
+            time = timeStr,
+            timestamp = now
+        )
 
-        val updateIntent = Intent(ACTION_PAYMENT_UPDATED).setPackage(packageName)
-        sendBroadcast(updateIntent)
-    }
+        PaymentStorage.markAnnounced(this, item.id)
+        PaymentStorage.addLocalPayment(this, item)
 
-    private fun resolveAppName(pkg: String): String {
-        return when {
-            pkg.contains("paisa") -> "Google Pay"
-            pkg.contains("phonepe") -> "PhonePe"
-            pkg.contains("paytm") -> "Paytm"
-            pkg.contains("npci") -> "BHIM UPI"
-            pkg.contains("bharatpe") -> "BharatPe"
-            pkg.contains("amazon") -> "Amazon Pay"
-            pkg.contains("whatsapp") -> "WhatsApp Pay"
-            pkg.contains("cred") -> "CRED"
-            pkg.contains("sms") || pkg.contains("messaging") -> "Bank SMS"
-            else -> "UPI App"
+        if (PaymentStorage.isEnabled(this)) {
+            speakPayment(amount, deviceName)
+        }
+
+        sendBroadcast(Intent(ACTION_PAYMENT_UPDATED).setPackage(packageName))
+
+        val shopCode = PaymentStorage.getShopCode(this)
+        if (shopCode.isNotBlank()) {
+            val dateKey = PaymentStorage.getTodayDateKey()
+            Thread {
+                CloudSync.uploadPayment(shopCode, dateKey, item)
+            }.start()
         }
     }
 
-    private fun speakPayment(amount: Double) {
+    private fun startCloudSyncLoop() {
+        if (isSyncRunning) return
+        isSyncRunning = true
+        syncThread = Thread {
+            while (isSyncRunning) {
+                try {
+                    val shopCode = PaymentStorage.getShopCode(this)
+                    if (shopCode.isNotBlank()) {
+                        val dateKey = PaymentStorage.getTodayDateKey()
+                        val remoteList = CloudSync.fetchTodayPayments(shopCode, dateKey)
+                        if (remoteList != null) {
+                            PaymentStorage.mergeSyncedPayments(this, remoteList)
+                            val now = System.currentTimeMillis()
+                            for (item in remoteList) {
+                                if (!PaymentStorage.isAnnounced(this, item.id)) {
+                                    PaymentStorage.markAnnounced(this, item.id)
+                                    val isRecent = (now - item.timestamp) <= 120_000L
+                                    if (isRecent && PaymentStorage.isEnabled(this)) {
+                                        speakPayment(item.amount, item.deviceName)
+                                    }
+                                }
+                            }
+                            sendBroadcast(Intent(ACTION_PAYMENT_UPDATED).setPackage(packageName))
+                        }
+                    }
+                    Thread.sleep(3500)
+                } catch (_: InterruptedException) {
+                    break
+                } catch (_: Exception) {
+                    try {
+                        Thread.sleep(5000)
+                    } catch (_: InterruptedException) {
+                        break
+                    }
+                }
+            }
+        }
+        syncThread?.start()
+    }
+
+    private fun extractAmount(text: String): Double? {
+        val regex = Regex("(?:rs\\.?|inr|₹)\\s*([0-9,]+(?:\\.[0-9]{1,2})?)", RegexOption.IGNORE_CASE)
+        val match = regex.find(text) ?: return null
+        val numStr = match.groupValues[1].replace(",", "")
+        return numStr.toDoubleOrNull()
+    }
+
+    private fun speakPayment(amount: Double, deviceName: String) {
         if (!isTtsReady) return
-        val cleanAmt = PaymentStorage.formatAmount(amount)
-        val lang = PaymentStorage.getLanguage(this)
-
-        val (locale, message) = when (lang) {
-            "en" -> Pair(Locale("en", "IN"), "Received $cleanAmt rupees")
-            "gu" -> Pair(Locale("gu", "IN"), "$cleanAmt રૂપિયા પ્રાપ્ત થયા")
-            else -> Pair(Locale("hi", "IN"), "$cleanAmt रुपये प्राप्त हुए")
+        val amtText = if (amount % 1.0 == 0.0) {
+            amount.toLong().toString()
+        } else {
+            String.format(Locale.US, "%.2f", amount)
         }
-
+        val lang = PaymentStorage.getLanguage(this)
+        val (locale, msg) = when (lang) {
+            "en" -> Pair(Locale("en", "IN"), "Received $amtText rupees on $deviceName")
+            "gu" -> Pair(Locale("gu", "IN"), "$deviceName પર $amtText રૂપિયા પ્રાપ્ત થયા")
+            else -> Pair(Locale("hi", "IN"), "$deviceName पर $amtText रुपये प्राप्त हुए")
+        }
         tts?.language = locale
         tts?.setSpeechRate(0.95f)
-        tts?.speak(message, TextToSpeech.QUEUE_ADD, null, "nt_pay_${System.currentTimeMillis()}")
+        tts?.speak(msg, TextToSpeech.QUEUE_ADD, null, "nt_${System.currentTimeMillis()}")
     }
 
     override fun onDestroy() {
+        isSyncRunning = false
+        syncThread?.interrupt()
         tts?.stop()
         tts?.shutdown()
         super.onDestroy()
     }
 }
+
