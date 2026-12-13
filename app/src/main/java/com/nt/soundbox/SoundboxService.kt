@@ -4,19 +4,16 @@ import android.app.Notification
 import android.content.Intent
 import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
-import android.speech.tts.TextToSpeech
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
-class SoundboxService : NotificationListenerService(), TextToSpeech.OnInitListener {
+class SoundboxService : NotificationListenerService() {
 
     companion object {
         const val ACTION_PAYMENT_UPDATED = "com.nt.soundbox.PAYMENT_UPDATED"
     }
 
-    private var tts: TextToSpeech? = null
-    private var isTtsReady = false
     private var lastLocalAmount = -1.0
     private var lastLocalTime = 0L
 
@@ -42,14 +39,7 @@ class SoundboxService : NotificationListenerService(), TextToSpeech.OnInitListen
 
     override fun onCreate() {
         super.onCreate()
-        tts = TextToSpeech(this, this)
         startCloudSyncLoop()
-    }
-
-    override fun onInit(status: Int) {
-        if (status == TextToSpeech.SUCCESS) {
-            isTtsReady = true
-        }
     }
 
     override fun onNotificationPosted(sbn: StatusBarNotification?) {
@@ -101,7 +91,7 @@ class SoundboxService : NotificationListenerService(), TextToSpeech.OnInitListen
         PaymentStorage.addLocalPayment(this, item)
 
         if (PaymentStorage.isEnabled(this)) {
-            speakPayment(amount, deviceName)
+            VoicePlayer.announce(this, amount, deviceName)
         }
 
         sendBroadcast(Intent(ACTION_PAYMENT_UPDATED).setPackage(packageName))
@@ -133,7 +123,7 @@ class SoundboxService : NotificationListenerService(), TextToSpeech.OnInitListen
                                     PaymentStorage.markAnnounced(this, item.id)
                                     val isRecent = (now - item.timestamp) <= 120_000L
                                     if (isRecent && PaymentStorage.isEnabled(this)) {
-                                        speakPayment(item.amount, item.deviceName)
+                                        VoicePlayer.announce(this, item.amount, item.deviceName)
                                     }
                                 }
                             }
@@ -162,30 +152,9 @@ class SoundboxService : NotificationListenerService(), TextToSpeech.OnInitListen
         return numStr.toDoubleOrNull()
     }
 
-    private fun speakPayment(amount: Double, deviceName: String) {
-        if (!isTtsReady) return
-        val amtText = if (amount % 1.0 == 0.0) {
-            amount.toLong().toString()
-        } else {
-            String.format(Locale.US, "%.2f", amount)
-        }
-        val lang = PaymentStorage.getLanguage(this)
-        val (locale, msg) = when (lang) {
-            "en" -> Pair(Locale("en", "IN"), "Received $amtText rupees on $deviceName")
-            "gu" -> Pair(Locale("gu", "IN"), "$deviceName પર $amtText રૂપિયા પ્રાપ્ત થયા")
-            else -> Pair(Locale("hi", "IN"), "$deviceName पर $amtText रुपये प्राप्त हुए")
-        }
-        tts?.language = locale
-        tts?.setSpeechRate(0.95f)
-        tts?.speak(msg, TextToSpeech.QUEUE_ADD, null, "nt_${System.currentTimeMillis()}")
-    }
-
     override fun onDestroy() {
         isSyncRunning = false
         syncThread?.interrupt()
-        tts?.stop()
-        tts?.shutdown()
         super.onDestroy()
     }
 }
-
