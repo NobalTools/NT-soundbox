@@ -13,25 +13,26 @@ jobs:
       - name: Checkout repo
         uses: actions/checkout@v4
 
-      - name: Setup Python
-        uses: actions/setup-python@v5
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
         with:
-          python-version: '3.11'
+          node-version: '20'
 
       - name: Install dependencies
         run: |
-          pip install requests
+          npm install --no-save sarvamai
           which ffmpeg || (sudo apt-get update && sudo apt-get install -y ffmpeg)
 
       - name: Generate Audio Clips
         env:
           SARVAM_API_KEY: ${{ secrets.SARVAM_API_KEY }}
-        run: python scripts/generate_voices.py
+        run: node scripts/generate_voices.mjs
 
-      - name: Commit & Push Voices
+      - name: Remove old v3 voices & Commit new voices
         run: |
+          rm -rf app/src/main/assets/voices/female app/src/main/assets/voices/male
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
           git add app/src/main/assets/voices
-          git commit -m "Add Sarvam AI Hindi Male & Female voice clips" || echo "No changes"
+          git commit -m "Add 12 Sarvam AI Bulbul v4 Flash voices" || echo "No changes"
           git push
