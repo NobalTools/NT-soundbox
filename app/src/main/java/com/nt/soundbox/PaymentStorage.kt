@@ -21,13 +21,15 @@ object PaymentStorage {
 
     private const val PREF_NAME = "nt_soundbox_prefs"
     private const val KEY_ENABLED = "enabled"
-    private const val KEY_LANGUAGE = "language"
+    private const val KEY_VOICE_ID = "voice_id"
     private const val KEY_SHOP_CODE = "shop_code"
     private const val KEY_DEVICE_NAME = "device_name"
     private const val KEY_DEVICE_ID = "device_id"
     private const val KEY_LAST_DATE = "last_date"
     private const val KEY_PAYMENTS = "payments_json"
     private const val KEY_ANNOUNCED = "announced_ids"
+
+    private const val DEFAULT_VOICE_ID = "ishita_hi_numbers"
 
     private fun prefs(context: Context) =
         context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
@@ -54,11 +56,16 @@ object PaymentStorage {
         prefs(context).edit().putBoolean(KEY_ENABLED, enabled).apply()
     }
 
-    fun getLanguage(context: Context): String =
-        prefs(context).getString(KEY_LANGUAGE, "hi") ?: "hi"
+    fun getVoiceId(context: Context): String {
+        val saved = prefs(context).getString(KEY_VOICE_ID, DEFAULT_VOICE_ID) ?: DEFAULT_VOICE_ID
+        val valid = VoicePlayer.ALL_VOICES.any { it.id == saved }
+        return if (valid) saved else DEFAULT_VOICE_ID
+    }
 
-    fun setLanguage(context: Context, lang: String) {
-        prefs(context).edit().putString(KEY_LANGUAGE, lang).apply()
+    fun setVoiceId(context: Context, voiceId: String) {
+        val valid = VoicePlayer.ALL_VOICES.any { it.id == voiceId }
+        val clean = if (valid) voiceId else DEFAULT_VOICE_ID
+        prefs(context).edit().putString(KEY_VOICE_ID, clean).apply()
     }
 
     fun getShopCode(context: Context): String =
@@ -70,10 +77,10 @@ object PaymentStorage {
     }
 
     fun getDeviceName(context: Context): String =
-        prefs(context).getString(KEY_DEVICE_NAME, "My QR") ?: "My QR"
+        prefs(context).getString(KEY_DEVICE_NAME, "Nobal Tools") ?: "Nobal Tools"
 
     fun setDeviceName(context: Context, name: String) {
-        val clean = name.trim().ifEmpty { "My QR" }
+        val clean = name.trim().ifEmpty { "Nobal Tools" }
         prefs(context).edit().putString(KEY_DEVICE_NAME, clean).apply()
     }
 
@@ -140,7 +147,7 @@ object PaymentStorage {
                         id = obj.optString("id", "$i"),
                         amount = obj.optDouble("amount", 0.0),
                         appName = obj.optString("appName", "UPI"),
-                        deviceName = obj.optString("deviceName", "My QR"),
+                        deviceName = obj.optString("deviceName", "Nobal Tools"),
                         time = obj.optString("time", ""),
                         timestamp = obj.optLong("timestamp", 0L)
                     )
@@ -157,7 +164,7 @@ object PaymentStorage {
     fun getPerDeviceTotals(context: Context): List<Pair<String, Double>> {
         val grouped = mutableMapOf<String, Double>()
         for (item in getRecentPayments(context)) {
-            val name = item.deviceName.ifBlank { "My QR" }
+            val name = item.deviceName.ifBlank { "Nobal Tools" }
             grouped[name] = (grouped[name] ?: 0.0) + item.amount
         }
         return grouped.entries
@@ -198,4 +205,3 @@ object PaymentStorage {
         }
     }
 }
-
