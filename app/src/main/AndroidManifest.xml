@@ -6,9 +6,9 @@
 
     <application
         android:allowBackup="true"
-        android:icon="@drawable/ic_soundbox"
+        android:icon="@drawable/ic_app_logo"
         android:label="NT Soundbox"
-        android:roundIcon="@drawable/ic_soundbox"
+        android:roundIcon="@drawable/ic_app_logo"
         android:supportsRtl="true"
         android:theme="@style/Theme.Material3.Light.NoActionBar">
 
