@@ -15,8 +15,8 @@ API_URL = "https://api.sarvam.ai/text-to-speech"
 OUT_ROOT = "app/src/main/assets/voices"
 
 VOICES = {
-    "female": "anushka",
-    "male": "abhilash",
+    "female": "priya",
+    "male": "shubh",
 }
 
 HINDI_NUMS = {
@@ -28,8 +28,8 @@ HINDI_NUMS = {
     26: "छब्बीस", 27: "सत्ताईस", 28: "अट्ठाईस", 29: "उनतीस", 30: "तीस",
     31: "इकतीस", 32: "बत्तीस", 33: "तैंतीस", 34: "चौंतीस", 35: "पैंतीस",
     36: "छत्तीस", 37: "सैंतीस", 38: "अड़तीस", 39: "उनतालीस", 40: "चालीस",
-    41: "इकतालीस", 42: "बयालीस", 43: "तैंतालीस", 44: "चौवालीस", 45: "पैंतालीस",
-    46: "छियालीस", 47: "सैंतालीस", 48: "अड़तालीस", 49: "उनचास", 50: "पचास",
+    41: "इकतालीस", 42: "बयालीस", 43: "तैंतीस", 44: "चौवालीस", 45: "पैंतालीस",
+    46: "छियालीस", 47: "सैंतालीस", 48: "अड़तीस", 49: "उनचास", 50: "पचास",
     51: "इक्यावन", 52: "बावन", 53: "तिरपन", 54: "चौवन", 55: "पचपन",
     56: "छप्पन", 57: "सत्तावन", 58: "अट्ठावन", 59: "उनसठ", 60: "साठ",
     61: "इकसठ", 62: "बासठ", 63: "तिरसठ", 64: "चौंसठ", 65: "पैंसठ",
@@ -98,15 +98,11 @@ def fetch_clip(text: str, speaker: str, out_mp3: str):
     if os.path.exists(out_mp3):
         return
     payload = {
-        "inputs": [text],
+        "text": text,
         "target_language_code": "hi-IN",
         "speaker": speaker,
-        "model": "bulbul:v2",
-        "pitch": 0,
-        "pace": 1.08,
-        "loudness": 1.5,
-        "speech_sample_rate": 16000,
-        "enable_preprocessing": True,
+        "model": "bulbul:v3",
+        "pace": 1.05,
     }
     headers = {
         "api-subscription-key": API_KEY,
@@ -115,6 +111,11 @@ def fetch_clip(text: str, speaker: str, out_mp3: str):
 
     for attempt in range(3):
         resp = requests.post(API_URL, json=payload, headers=headers, timeout=30)
+        if resp.status_code in (400, 422) and "inputs" in resp.text.lower() and "text" in payload:
+            payload.pop("text")
+            payload["inputs"] = [text]
+            resp = requests.post(API_URL, json=payload, headers=headers, timeout=30)
+
         if resp.status_code == 200:
             data = resp.json()
             audio_b64 = data["audios"][0]
