@@ -71,22 +71,69 @@ Object.assign(CLIPS, {
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-async function saveStreamToFile(stream, filePath) {
-  if (typeof stream.pipe === 'function') {
+async function saveStreamToFile(res, filePath) {
+  if (!res) throw new Error('Empty audio response');
+
+  if (Buffer.isBuffer(res) || res instanceof Uint8Array) {
+    fs.writeFileSync(filePath, Buffer.from(res));
+    return;
+  }
+
+  if (typeof res.arrayBuffer === 'function') {
+    const ab = await res.arrayBuffer();
+    fs.writeFileSync(filePath, Buffer.from(ab));
+    return;
+  }
+
+  if (typeof res.bytes === 'function') {
+    const b = await res.bytes();
+    fs.writeFileSync(filePath, Buffer.from(b));
+    return;
+  }
+
+  if (typeof res.pipe === 'function') {
     await new Promise((resolve, reject) => {
       const ws = fs.createWriteStream(filePath);
-      stream.on?.('error', reject);
+      res.on?.('error', reject);
       ws.on('error', reject);
       ws.on('finish', resolve);
-      stream.pipe(ws);
+      res.pipe(ws);
     });
-  } else {
+    return;
+  }
+
+  if (typeof res.getReader === 'function') {
+    const reader = res.getReader();
     const chunks = [];
-    for await (const chunk of stream) {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (value) chunks.push(Buffer.from(value));
+    }
+    fs.writeFileSync(filePath, Buffer.concat(chunks));
+    return;
+  }
+
+  if (res.body) {
+    return saveStreamToFile(res.body, filePath);
+  }
+
+  if (res.data) {
+    return saveStreamToFile(res.data, filePath);
+  }
+
+  if (typeof res[Symbol.asyncIterator] === 'function') {
+    const chunks = [];
+    for await (const chunk of res) {
       chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
     }
     fs.writeFileSync(filePath, Buffer.concat(chunks));
+    return;
   }
+
+  throw new Error(
+    `Unsupported response type: ${res?.constructor?.name} | keys: ${Object.keys(res).join(',')}`
+  );
 }
 
 async function fetchClip(text, speaker, outMp3) {
